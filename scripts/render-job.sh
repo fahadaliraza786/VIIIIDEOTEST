@@ -76,8 +76,25 @@ echo "::endgroup::"
 echo "::group::preview"
 dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 out/final.mp4)
 ffmpeg -v error -y -i out/final.mp4 -vf "scale=-2:480" -c:v libx264 -preset veryfast -crf 30 -c:a aac -b:a 96k -movflags +faststart out/preview.mp4
-n=12; step=$(python3 -c "print(max(0.5, $dur/$n))")
-ffmpeg -v error -y -i out/final.mp4 -vf "fps=1/$step,scale=480:-2,tile=4x3:padding=6:color=0x1b1b1b" -frames:v 1 out/contact.jpg
+# critic sheet: one frame per scene (its middle) when timeline.json exists, else 12 even frames
+python3 - "$dur" <<'PY'
+import json, os, subprocess, sys
+dur = float(sys.argv[1])
+if os.path.exists("timeline.json"):
+    times = [round((s["start"] + s["end"]) / 2, 2) for s in json.load(open("timeline.json"))["scenes"]]
+else:
+    times = [round(dur * (i + 0.5) / 12, 2) for i in range(12)]
+os.makedirs("out/cs", exist_ok=True)
+for i, t in enumerate(times):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", str(t), "-i", "out/final.mp4", "-frames:v", "1",
+                    "-vf", f"scale=480:-2,drawtext=text='{t}s':x=10:y=10:fontcolor=white:fontsize=18:box=1:boxcolor=black@0.6",
+                    f"out/cs/{i:02d}.png"], check=False)
+cols = 4 if len(times) > 6 else 3
+rows = -(-len(times) // cols)
+subprocess.run(["ffmpeg", "-v", "error", "-y", "-framerate", "1", "-i", "out/cs/%02d.png",
+                "-vf", f"tile={cols}x{rows}:padding=6:color=0x1b1b1b", "-frames:v", "1", "out/contact.jpg"], check=True)
+PY
+rm -rf out/cs
 python3 - "$dur" <<'EOF'
 import json, os, sys
 r = {"duration_s": round(float(sys.argv[1]), 2),
