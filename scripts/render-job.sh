@@ -95,11 +95,18 @@ subprocess.run(["ffmpeg", "-v", "error", "-y", "-framerate", "1", "-i", "out/cs/
                 "-vf", f"tile={cols}x{rows}:padding=6:color=0x1b1b1b", "-frames:v", "1", "out/contact.jpg"], check=True)
 PY
 rm -rf out/cs
-python3 - "$dur" <<'EOF'
+# pacing (claude-video-2's check): dead gaps over 1 s and flashes under 0.3 s. Reported, not fatal.
+PACING=fail
+if python3 "$MODES/styles/scripts/pacing_check.py" out/final.mp4 --max-gap 1.5 --end-hold 2 >/dev/null 2>&1; then PACING=pass; fi
+rm -f out/final-contact.jpg
+echo "pacing: $PACING"
+python3 - "$dur" "$PACING" <<'EOF'
 import json, os, sys
 r = {"duration_s": round(float(sys.argv[1]), 2),
      "final_bytes": os.path.getsize("out/final.mp4"),
-     "check": "passed"}
+     "check": "passed", "pacing": sys.argv[2]}
+if os.path.exists("out/final-pacing.json"):
+    r["pacing_detail"] = json.load(open("out/final-pacing.json"))
 json.dump(r, open("out/report.json", "w"), indent=1)
 print(f"rendered {r['duration_s']}s, {r['final_bytes'] // 1024} KB")
 EOF
