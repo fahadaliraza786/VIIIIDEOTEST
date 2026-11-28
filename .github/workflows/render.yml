@@ -91,7 +91,9 @@ jobs:
         env:
           P: ${{ steps.job.outputs.project }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: bash scripts/render-job.sh "$RUNNER_TEMP/priv" "$P"
+        run: |
+          set -o pipefail
+          bash scripts/render-job.sh "$RUNNER_TEMP/priv" "$P" 2>&1 | tee "$RUNNER_TEMP/job.log"
 
       - name: Upload full video
         env:
@@ -129,15 +131,21 @@ jobs:
           D="$RUNNER_TEMP/priv/videos/$P"
           [ -d "$D" ] || exit 0
           mkdir -p "$D/out"
-          { echo "run: $RUN_URL"; date -u;
+          { echo "run: $RUN_URL"; date -u
+            [ -f "$RUNNER_TEMP/job.log" ] && { echo "== job log"; tail -60 "$RUNNER_TEMP/job.log"; }
             for f in voice.err out/render.log; do [ -f "$D/$f" ] && { echo "== $f"; tail -40 "$D/$f"; }; done
-            [ -f "$D/out/check.json" ] && echo "== check.json saved"
           } > "$D/out/error.txt"
           cd "$RUNNER_TEMP/priv"
           git config user.name "animo-render"; git config user.email "render@users.noreply.github.com"
-          git add -f "videos/$P/out/error.txt" "videos/$P/out/check.json" 2>/dev/null || true
-          git commit -q -m "render failed: $P" && git push -q origin HEAD:main || true
-          echo "failure details written to the private repo"
+          for f in out/error.txt out/check.json audio_meta.json; do
+            [ -f "videos/$P/$f" ] && git add -f "videos/$P/$f"
+          done
+          git commit -q -m "render failed: $P" || { echo "nothing to report"; exit 0; }
+          for i in 1 2 3; do
+            git push -q origin HEAD:main && { echo "failure details written to the private repo"; exit 0; }
+            git pull -q --rebase origin main
+          done
+          echo "could not write failure details"
 
       - name: Clean up
         if: always()

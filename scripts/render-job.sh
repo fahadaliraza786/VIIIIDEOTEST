@@ -16,9 +16,21 @@ cd "$DIR"
 kind=$(python3 -c "import json;p=json.load(open('project.json'));print('explainer' if 'scenes' in p else 'custom')")
 echo "::group::voice"
 if [ "$kind" = explainer ] && python3 -c "import json,sys;p=json.load(open('project.json'));sys.exit(0 if any(s.get('say') for s in p['scenes']) else 1)"; then
-  if [ ! -f audio_meta.json ] || [ "${REVOICE:-0}" = 1 ]; then
+  lang=$(python3 -c "import json;print(json.load(open('project.json')).get('lang','en'))")
+  model=small; [ "$lang" = en ] && model=small.en
+  # Warm Whisper once: concurrent cold starts each try to load/download the model and most fail
+  # (HyperFrames' audio engine documents this). One short silent clip downloads it first.
+  ffmpeg -v error -y -f lavfi -i anullsrc=r=16000:cl=mono -t 1 "$RUNNER_TEMP/warm.wav"
+  hf transcribe "$RUNNER_TEMP/warm.wav" --model "$model" --dir "$RUNNER_TEMP/warm" >/dev/null 2>&1 || true
+  export HYPERFRAMES_TTS_CONCURRENCY=2
+  voice() {
     python3 "$EXPL/voice_request.py" .
-    hf --script "$AUDIO" --request ./audio_request.json --hyperframes . --out ./audio_meta.json --only tts >/dev/null 2>voice.err || { tail -5 voice.err; exit 1; }
+    hf --script "$AUDIO" --request ./audio_request.json --hyperframes . --out ./audio_meta.json --only tts >/dev/null 2>voice.err || { tail -5 voice.err; return 1; }
+  }
+  words_ok() { python3 -c "import json,sys;m=json.load(open('audio_meta.json'));sys.exit(0 if all(v.get('words') for v in m.get('voices',[])) else 1)"; }
+  if [ ! -f audio_meta.json ] || [ "${REVOICE:-0}" = 1 ]; then
+    voice
+    if ! words_ok; then echo "some word timings empty, retrying voice once (model now cached)"; voice; fi
   fi
   python3 - <<'EOF'
 import json, sys
