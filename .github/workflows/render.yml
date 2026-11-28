@@ -120,6 +120,25 @@ jobs:
           done
           echo "could not write preview back"; exit 1
 
+      - name: Report failure to private repo
+        if: failure() && steps.job.outputs.project != ''
+        env:
+          P: ${{ steps.job.outputs.project }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          D="$RUNNER_TEMP/priv/videos/$P"
+          [ -d "$D" ] || exit 0
+          mkdir -p "$D/out"
+          { echo "run: $RUN_URL"; date -u;
+            for f in voice.err out/render.log; do [ -f "$D/$f" ] && { echo "== $f"; tail -40 "$D/$f"; }; done
+            [ -f "$D/out/check.json" ] && echo "== check.json saved"
+          } > "$D/out/error.txt"
+          cd "$RUNNER_TEMP/priv"
+          git config user.name "animo-render"; git config user.email "render@users.noreply.github.com"
+          git add -f "videos/$P/out/error.txt" "videos/$P/out/check.json" 2>/dev/null || true
+          git commit -q -m "render failed: $P" && git push -q origin HEAD:main || true
+          echo "failure details written to the private repo"
+
       - name: Clean up
         if: always()
         run: rm -rf "$RUNNER_TEMP/priv"
