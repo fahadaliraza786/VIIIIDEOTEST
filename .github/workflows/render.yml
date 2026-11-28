@@ -1,0 +1,125 @@
+name: render
+
+# Public repo, private content: this workflow only holds the recipe. Each job file names a project
+# kept in the PRIVATE repo; the project is pulled with a read/write token stored as a secret,
+# rendered, uploaded to the owner's own storage, and a small preview is written back to the
+# private repo. Nothing from the project is committed here, uploaded as an artifact, or printed.
+
+on:
+  push:
+    branches: [main]
+    paths: ["jobs/*.json"]
+  workflow_dispatch:
+    inputs:
+      project:
+        description: "Project folder under videos/ in the private repo"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render
+  cancel-in-progress: false
+
+jobs:
+  render:
+    # never for forks or pull requests: only the owner's pushes and manual runs reach the secrets
+    if: github.repository_owner == 'fahadaliraza786' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      HYPERFRAMES_NO_TELEMETRY: "1"
+      DO_NOT_TRACK: "1"
+      HYPERFRAMES_NO_UPDATE_CHECK: "1"
+      HF_CLI_VERSION: "0.9.104"
+      PRIVATE_REPO: fahadaliraza786/animo-skills
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Pick job
+        id: job
+        env:
+          INPUT_PROJECT: ${{ github.event.inputs.project }}
+        run: |
+          if [ -n "$INPUT_PROJECT" ]; then
+            P="$INPUT_PROJECT"
+          else
+            F=$(git diff --name-only --diff-filter=AM HEAD~1 HEAD -- 'jobs/*.json' | head -1)
+            [ -n "$F" ] || { echo "no job file in this push"; exit 1; }
+            P=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['project'])" "$F")
+          fi
+          echo "$P" | grep -Eq '^[a-z0-9][a-z0-9-]{0,63}$' || { echo "bad project name"; exit 1; }
+          echo "project=$P" >> "$GITHUB_OUTPUT"
+          echo "job: $P"
+
+      - name: Fetch private project
+        env:
+          ANIMO_TOKEN: ${{ secrets.ANIMO_TOKEN }}
+          P: ${{ steps.job.outputs.project }}
+        run: |
+          [ -n "$ANIMO_TOKEN" ] || { echo "secret ANIMO_TOKEN is missing"; exit 1; }
+          git clone -q --depth 1 --filter=blob:none --sparse \
+            "https://x-access-token:${ANIMO_TOKEN}@github.com/${PRIVATE_REPO}.git" "$RUNNER_TEMP/priv"
+          git -C "$RUNNER_TEMP/priv" sparse-checkout set "videos/$P" "skills/animo-video/modes"
+          [ -f "$RUNNER_TEMP/priv/videos/$P/project.json" ] || { echo "project not found"; exit 1; }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache models and fonts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/hyperframes
+            ~/.npm
+            ~/.cache/pip
+          key: hf-${{ env.HF_CLI_VERSION }}-v1
+
+      - name: Install tools
+        run: |
+          sudo apt-get -qq update >/dev/null && sudo apt-get -qq install -y ffmpeg >/dev/null
+          pip install -q kokoro-onnx==0.6.1 soundfile==0.14.0 boto3==1.44.13 huggingface_hub==2.5.0
+
+      - name: Render
+        env:
+          P: ${{ steps.job.outputs.project }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: bash scripts/render-job.sh "$RUNNER_TEMP/priv" "$P"
+
+      - name: Upload full video
+        env:
+          P: ${{ steps.job.outputs.project }}
+          B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
+          B2_APP_KEY: ${{ secrets.B2_APP_KEY }}
+          B2_BUCKET: ${{ secrets.B2_BUCKET }}
+          B2_ENDPOINT: ${{ secrets.B2_ENDPOINT }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO: ${{ secrets.HF_REPO }}
+        run: python3 scripts/upload.py "$RUNNER_TEMP/priv/videos/$P/out" "$P"
+
+      - name: Write preview back to private repo
+        env:
+          P: ${{ steps.job.outputs.project }}
+        run: |
+          cd "$RUNNER_TEMP/priv"
+          git config user.name "animo-render"
+          git config user.email "render@users.noreply.github.com"
+          git add -f "videos/$P/out/preview.mp4" "videos/$P/out/contact.jpg" "videos/$P/out/report.json" \
+                     "videos/$P/audio_meta.json" "videos/$P/timeline.json" 2>/dev/null || true
+          git commit -q -m "render: $P" || { echo "nothing to write back"; exit 0; }
+          for i in 1 2 3; do
+            git push -q origin HEAD:main && { echo "preview written back"; exit 0; }
+            git pull -q --rebase origin main
+          done
+          echo "could not write preview back"; exit 1
+
+      - name: Clean up
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/priv"

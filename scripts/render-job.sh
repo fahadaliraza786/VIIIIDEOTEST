@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# render-job.sh <private-checkout> <project>
+# Voice → assemble → check → render → loudness → preview. Prints steps and numbers only:
+# the logs of a public repo are public, so no script text, file contents or keys are echoed.
+set -euo pipefail
+PRIV="$1"; P="$2"
+DIR="$PRIV/videos/$P"
+MODES="$PRIV/skills/animo-video/modes"
+L="$MODES/hyperframes/hyperframes/scripts/plugin-cli.mjs"
+AUDIO="$MODES/hyperframes/media-use/audio/scripts/audio.mjs"
+EXPL="$MODES/explainer/scripts"
+hf() { node "$L" --cli-version "$HF_CLI_VERSION" "$@"; }
+mkdir -p "$DIR/out"
+cd "$DIR"
+
+kind=$(python3 -c "import json;p=json.load(open('project.json'));print('explainer' if 'scenes' in p else 'custom')")
+echo "::group::voice"
+if [ "$kind" = explainer ] && python3 -c "import json,sys;p=json.load(open('project.json'));sys.exit(0 if any(s.get('say') for s in p['scenes']) else 1)"; then
+  if [ ! -f audio_meta.json ] || [ "${REVOICE:-0}" = 1 ]; then
+    python3 "$EXPL/voice_request.py" .
+    hf --script "$AUDIO" --request ./audio_request.json --hyperframes . --out ./audio_meta.json --only tts >/dev/null 2>voice.err || { tail -5 voice.err; exit 1; }
+  fi
+  python3 - <<'EOF'
+import json, sys
+m = json.load(open("audio_meta.json")); p = json.load(open("project.json"))
+need = {s["id"] for s in p["scenes"] if s.get("say")}
+have = {v["id"]: v for v in m.get("voices", [])}
+bad = [i for i in need if i not in have or not have[i].get("duration_s")]
+if bad: sys.exit(f"voice failed for {len(bad)} scene(s)")
+nowords = [i for i in need if not have[i].get("words")]
+if nowords and p.get("captions", True):
+    sys.exit(f"no word timings for {len(nowords)} scene(s): transcription failed, refusing to guess caption timing")
+print(f"voice ok: {len(need)} scenes, {sum(have[i]['duration_s'] for i in need):.1f}s")
+EOF
+else
+  echo "no narration"
+fi
+echo "::endgroup::"
+
+echo "::group::assemble + check"
+[ "$kind" = explainer ] && python3 "$EXPL/assemble.py" .
+hf check --json > out/check.json 2>/dev/null || true
+python3 - <<'EOF'
+import json, sys
+d = json.load(open("out/check.json"))
+errs = sum((d.get(k) or {}).get("errorCount", 0) for k in ("lint", "runtime", "layout", "contrast", "craft", "audio"))
+warns = sum((d.get(k) or {}).get("warningCount", 0) for k in ("lint", "runtime", "layout", "contrast", "craft", "audio"))
+print(f"check: {errs} errors, {warns} warnings")
+if errs: sys.exit("check failed")
+EOF
+echo "::endgroup::"
+
+echo "::group::render"
+fmt=$(python3 -c "import json;print(json.load(open('project.json')).get('output','mp4'))")
+hf render . -o out/raw.mp4 -q delivery --workers auto >/dev/null 2>out/render.log || { grep -E "failedStage|stalled" out/render.log | tail -3; exit 1; }
+# speech loudness for socials and players (-16 LUFS, peaks under -1.5 dBTP), AAC, video untouched
+ffmpeg -v error -y -i out/raw.mp4 -c:v copy -af loudnorm=I=-16:TP=-1.5:LRA=11 -c:a aac -b:a 192k -movflags +faststart out/final.mp4
+rm -f out/raw.mp4
+if [ "$fmt" = hls ] || [ "$fmt" = both ]; then
+  hf render . -o out/hls --format hls --hls-segment-seconds 4 -q delivery >/dev/null 2>>out/render.log
+fi
+echo "::endgroup::"
+
+echo "::group::preview"
+dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 out/final.mp4)
+ffmpeg -v error -y -i out/final.mp4 -vf "scale=-2:480" -c:v libx264 -preset veryfast -crf 30 -c:a aac -b:a 96k -movflags +faststart out/preview.mp4
+n=12; step=$(python3 -c "print(max(0.5, $dur/$n))")
+ffmpeg -v error -y -i out/final.mp4 -vf "fps=1/$step,scale=480:-2,tile=4x3:padding=6:color=0x1b1b1b" -frames:v 1 out/contact.jpg
+python3 - "$dur" <<'EOF'
+import json, os, sys
+r = {"duration_s": round(float(sys.argv[1]), 2),
+     "final_bytes": os.path.getsize("out/final.mp4"),
+     "check": "passed"}
+json.dump(r, open("out/report.json", "w"), indent=1)
+print(f"rendered {r['duration_s']}s, {r['final_bytes'] // 1024} KB")
+EOF
+echo "::endgroup::"
