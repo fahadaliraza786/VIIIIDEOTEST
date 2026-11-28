@@ -101,7 +101,7 @@ jobs:
           B2_BUCKET: ${{ secrets.B2_BUCKET }}
           B2_ENDPOINT: ${{ secrets.B2_ENDPOINT }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          HF_REPO: ${{ secrets.HF_REPO }}
+          HF_BUCKET: ${{ secrets.HF_BUCKET }}
         run: python3 scripts/upload.py "$RUNNER_TEMP/priv/videos/$P/out" "$P"
 
       - name: Write preview back to private repo

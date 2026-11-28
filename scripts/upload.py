@@ -2,7 +2,7 @@
 """upload.py <out-dir> <project> — send final.mp4 (and an HLS folder if present) to the owner's storage.
 
 Backblaze B2 (S3 API): B2_KEY_ID, B2_APP_KEY, B2_BUCKET, B2_ENDPOINT (e.g. https://s3.us-west-004.backblazeb2.com)
-Hugging Face:          HF_TOKEN, HF_REPO (e.g. fahadaliraza786/animo-videos, a private dataset repo)
+Hugging Face Bucket:   HF_TOKEN (write), HF_BUCKET (e.g. fahadaliraza786/animo-videos or hf://buckets/fahadaliraza786/animo-videos)
 Either, both or none can be configured. Prints object keys only, never URLs with credentials.
 """
 import json, os, sys, time
@@ -30,15 +30,12 @@ if all(os.environ.get(k) for k in ("B2_KEY_ID", "B2_APP_KEY", "B2_BUCKET", "B2_E
     done["b2"] = f"{prefix}/final.mp4"
     print(f"b2: {len(files)} file(s) under {prefix}/")
 
-if os.environ.get("HF_TOKEN") and os.environ.get("HF_REPO"):
-    from huggingface_hub import HfApi
-    api = HfApi(token=os.environ["HF_TOKEN"])
-    api.create_repo(os.environ["HF_REPO"], repo_type="dataset", private=True, exist_ok=True)
-    api.upload_folder(folder_path=out, repo_id=os.environ["HF_REPO"], repo_type="dataset",
-                      path_in_repo=prefix, allow_patterns=["final.mp4", "hls/**"],
-                      commit_message=f"render {project}")
-    done["hf"] = f"{prefix}/final.mp4"
-    print(f"hf: uploaded under {prefix}/")
+if os.environ.get("HF_TOKEN") and os.environ.get("HF_BUCKET"):
+    from huggingface_hub import batch_bucket_files
+    bucket = os.environ["HF_BUCKET"].strip().removeprefix("hf://buckets/").strip("/")
+    batch_bucket_files(bucket, add=[(p, key) for p, key in files], token=os.environ["HF_TOKEN"])
+    done["hf_bucket"] = f"{prefix}/final.mp4"
+    print(f"hf bucket: {len(files)} file(s) under {prefix}/")
 
 if not done:
     print("no storage configured: full video kept only for this run (preview still goes to the private repo)")
