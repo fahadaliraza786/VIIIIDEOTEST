@@ -99,6 +99,9 @@ rm -rf out/cs
 PACING=fail
 if python3 "$MODES/styles/scripts/pacing_check.py" out/final.mp4 --max-gap 1.5 --end-hold 2 >/dev/null 2>&1; then PACING=pass; fi
 rm -f out/final-contact.jpg
+# music credit (Openverse CC BY needs it in the description); "code bed" when music was generated
+if ls assets/music/*.LICENSE.txt >/dev/null 2>&1; then cat assets/music/*.LICENSE.txt > out/music-credit.txt
+elif [ -f assets/music/bed.wav ]; then echo "music: generated in code (music_bed.py), no credit needed" > out/music-credit.txt; fi
 echo "pacing: $PACING"
 python3 - "$dur" "$PACING" <<'EOF'
 import json, os, sys
